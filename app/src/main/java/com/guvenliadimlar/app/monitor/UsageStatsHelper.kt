@@ -112,8 +112,7 @@ object UsageStatsHelper {
                 if (event.timeStamp > maxSeenTs) maxSeenTs = event.timeStamp
                 @Suppress("DEPRECATION")
                 when (event.eventType) {
-                    UsageEvents.Event.MOVE_TO_FOREGROUND,
-                    UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    UsageEvents.Event.MOVE_TO_FOREGROUND -> {
                         if (!event.packageName.isNullOrBlank()) {
                             lastForegroundPkg = event.packageName
                         }
@@ -159,12 +158,12 @@ object UsageStatsHelper {
                 events.getNextEvent(event)
                 val ts = event.timeStamp
                 val pkg = event.packageName
+                val active = currentPkg
                 @Suppress("DEPRECATION")
                 when (event.eventType) {
-                    UsageEvents.Event.MOVE_TO_FOREGROUND,
-                    UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        if (currentPkg != null && currentStartMs > 0L && ts > currentStartMs) {
-                            msByPkg[currentPkg!!] = (msByPkg[currentPkg!!] ?: 0L) + (ts - currentStartMs)
+                    UsageEvents.Event.MOVE_TO_FOREGROUND -> {
+                        if (active != null && currentStartMs > 0L && ts > currentStartMs) {
+                            msByPkg[active] = (msByPkg[active] ?: 0L) + (ts - currentStartMs)
                         }
                         if (!pkg.isNullOrBlank()) {
                             currentPkg = pkg
@@ -174,18 +173,17 @@ object UsageStatsHelper {
                             currentStartMs = 0L
                         }
                     }
-                    UsageEvents.Event.MOVE_TO_BACKGROUND,
-                    UsageEvents.Event.ACTIVITY_PAUSED -> {
-                        if (currentPkg != null && pkg == currentPkg && currentStartMs > 0L && ts > currentStartMs) {
-                            msByPkg[currentPkg!!] = (msByPkg[currentPkg!!] ?: 0L) + (ts - currentStartMs)
+                    UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                        if (active != null && pkg == active && currentStartMs > 0L && ts > currentStartMs) {
+                            msByPkg[active] = (msByPkg[active] ?: 0L) + (ts - currentStartMs)
                             currentPkg = null
                             currentStartMs = 0L
                         }
                     }
                     UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                     UsageEvents.Event.KEYGUARD_SHOWN -> {
-                        if (currentPkg != null && currentStartMs > 0L && ts > currentStartMs) {
-                            msByPkg[currentPkg!!] = (msByPkg[currentPkg!!] ?: 0L) + (ts - currentStartMs)
+                        if (active != null && currentStartMs > 0L && ts > currentStartMs) {
+                            msByPkg[active] = (msByPkg[active] ?: 0L) + (ts - currentStartMs)
                         }
                         currentPkg = null
                         currentStartMs = 0L
@@ -195,8 +193,9 @@ object UsageStatsHelper {
 
             // Include ongoing active session if screen is currently interactive
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (pm.isInteractive && currentPkg != null && currentStartMs > 0L && now > currentStartMs) {
-                msByPkg[currentPkg!!] = (msByPkg[currentPkg!!] ?: 0L) + (now - currentStartMs)
+            val active = currentPkg
+            if (pm.isInteractive && active != null && currentStartMs > 0L && now > currentStartMs) {
+                msByPkg[active] = (msByPkg[active] ?: 0L) + (now - currentStartMs)
             }
         } catch (_: Exception) {}
 
