@@ -1,54 +1,33 @@
-# Güvenli Adımlar (v2.0.0)
+# Güvenli Adımlar (v3.0.0)
 
-Android için sunucusuz, uçtan uca şifreli **Ebeveyn Kontrolü ve Çocuk Güvenliği** uygulaması. GitHub Actions ile bilgisayara Android Studio kurmadan otomatik olarak APK üretir.
+Android için sunucusuz, uçtan uca şifreli (`GZIP + AES-256-GCM`) **Ebeveyn Kontrolü ve Çocuk Güvenliği** uygulaması. GitHub Actions ile otomatik birim test ve R8 küçültülmüş Release APK üretir.
 
-## Öne Çıkan Özellikler (v2.0.0)
+## v3.0.0 Yenilikleri & Özellik Listesi
 
-- **Temiz Android Proje Mimarisi:** Eski ZIP + YAML içine gömülü kod yapısı kaldırıldı; tüm kaynak kodlar standart Kotlin / Gradle / Android yapısına taşındı.
-- **Uçtan Uca Şifreli Haberleşme (`AES-256-GCM`):** Ebeveyn ve çocuk cihazları arasındaki tüm `ntfy.sh` verileri (konum, kullanım raporları, kurallar, komutlar, SOS) 12 haneli Aile Kodu'ndan türetilen PBKDF2 anahtarıyla şifrelenir ve kanal adları SHA-256 ile gizlenir.
-- **Tuzlanmış (Salted) PIN Koruması:** Ebeveyn PIN'i düz metin yerine SHA-256 özeti olarak saklanır. Ayarlar kilidi, uygulama süresi ve uyku/uzaktan kilit için geçici PIN izinleri birbirinden bağımsızdır.
-- **Gerçek Zamanlı Uzaktan Komutlar:** `ntfy.sh` NDJSON akış dinleyicisi sayesinde:
-  - **Uyandır & Yenile:** Anlık GPS konumu ve durum raporu ister.
-  - **Uzaktan Ekran Kilidi:** 15 / 30 / 60 dk veya süresiz kilitleme / kilidi kaldırma (acil arama uygulamaları açık kalır).
-  - **Telefonu Çaldır:** Kayıp veya sessizdeki cihazı 10 sn alarm sesiyle çaldırır.
-- **Hassas Uygulama Süresi Takibi & Sınırı:** `UsageEvents` tabanlı gün içi ölçüm ve kalıcı ön plan uygulama önbelleği sayesinde çocuk uygulama içinde kalsa bile süre dolduğunda kilit anında devreye girer.
-- **Uyku / Ders Saati Kilidi:** Gece yarısını geçen aralıklar (ör. `22:00 - 07:00`) dahil zamanlanmış kilit.
-- **Güvenli Bölge (Geofence):** Çocuğun şu anki konumunu tek dokunuşla güvenli bölge yapın; bölge dışına çıkıldığında anında uyarı üretilir.
-- **Yerel Web & DNS Filtresi (VPN):** `1.1.1.3` Cloudflare Aile DNS desteği, özel alan adı engelleme (alt alan adlarıyla birlikte `NXDOMAIN`) ve son ziyaret edilen alan adları özeti.
-- **Acil Durum (SOS) Butonu:** Çocuk cihazından tek onayla ebeveyne anlık konum ve yüksek öncelikli uyarı gönderir.
-- **İzin Sağlığı & Silme Koruması:** Cihaz Yöneticisi (Device Admin), OEM ayarlar kilidi ve Android 14 uyumlu Ön Plan Servisi (`specialUse|location`) ile kesintisiz çalışma.
+Her özellik **🎛️ Özellikler** sekmesinden tek dokunuşla **Aktif / Pasif** yapılabilir:
 
-## Proje Yapısı
+### Ebeveyn Bildirim & İletişim
+- **Arka Plan Bildirim Servisi (`ParentAlertService`):** Uygulama kapalıyken SOS, güvenli bölge giriş/çıkış, düşük pil (%15), yeni uygulama, izin/VPN kapatma ve ek süre isteklerini anlık bildirim olarak gösterir.
+- **+15 Dk Ek Süre İsteği:** Çocuk kilit ekranından ek süre ister; ebeveyn bildirimden veya panelden tek dokunuşla **Onayla / Reddet** yapar.
+- **Hızlı Aile Mesajı:** Çocuğun ekranında *"Gördüm / Tamam"* butonuna kadar görünen anlık not gönderme.
+- **QR Kod ile Eşleştirme:** 12 haneli kodu elle yazmadan QR göster / tara ile hızlı kurulum.
+- **Çoklu Çocuk Profili:** Tek ebeveyn telefonundan birden fazla çocuk cihazını profil çipleriyle yönetme.
 
-```text
-app/src/main/java/com/guvenliadimlar/app/
-├── data/PrefsManager.kt
-├── model/Models.kt
-├── monitor/
-│   ├── LocationTracker.kt
-│   ├── PolicyEnforcer.kt
-│   └── UsageStatsHelper.kt
-├── receiver/
-│   ├── BootAndRestartReceiver.kt
-│   └── SafetyDeviceAdminReceiver.kt
-├── security/CryptoHelper.kt
-├── service/
-│   ├── DnsFilterVpnService.kt
-│   ├── DnsPacketParser.kt
-│   └── SafetyForegroundService.kt
-├── sync/CloudSyncHelper.kt
-└── ui/
-    ├── MainActivity.kt
-    └── UiKit.kt
-```
+### Konum, Süre & Güvenlik
+- **Çoklu Güvenli Bölge (Ev / Okul / Kurs):** Ayrı ayrı açılıp kapatılabilen bölgeler ve giriş/çıkış uyarıları.
+- **Günlük Konum Geçmişi:** Gün içinde hareket ettikçe kaydedilen noktaların saat sırasıyla listesi ve haritada açılması.
+- **Yeni Uygulama Uyarısı & Onayı:** Yeni kurulan uygulamalar için bildirim ve isteğe bağlı *"Ebeveyn onaylayana kadar kilitle"* modu.
+- **Çoklu Zaman Kuralı & Hafta İçi / Sonu Kota:** Birden fazla zaman bloğu (Uyku, Ders vb.) + hafta içi/sonu ayrı günlük toplam ekran süresi kotası.
+- **Hazır Web Filtre Kategorileri (Yerel DNS VPN):** *Sosyal Medya*, *Oyun Siteleri*, *Video & Yayın*, *Bahis & Kumar* kategorileri + Cloudflare Aile DNS (`1.1.1.3`) + özel alan adı engelleme.
+- **Haftalık Kullanım Grafiği:** Son 7 günün toplam ekran süresi çubuk grafiği.
+- **SOS Acil Durum, Uzaktan Kilitle/Aç, Telefonu Çaldır & İzin Sağlığı.**
+- **Uygulama İçi Güncelleme Kontrolü & R8 Küçültülmüş Release APK.**
 
-## APK Derleme ve Test
+## Yerel Test ve Derleme
 
-### GitHub Actions (Otomatik)
-Depoya her `push` yapıldığında **Android APK Derleyici** iş akışı birim testleri çalıştırır ve `Guvenli-Adimlar-APK` artifact dosyasını üretir.
-
-### Yerel Derleme
 ```bash
-gradle testDebugUnitTest assembleDebug --no-daemon
+gradle testDebugUnitTest assembleRelease --no-daemon
 ```
-Üretilen APK konumu: `app/build/outputs/apk/debug/app-debug.apk`.
+Çıktı: `app/build/outputs/apk/release/app-release.apk`.
+
+Opsiyonel release imzalama için ortam değişkenleri: `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (GitHub Actions'ta `KEYSTORE_BASE64`). Tanımlanmazsa debug anahtarı ile otomatik imzalanır.

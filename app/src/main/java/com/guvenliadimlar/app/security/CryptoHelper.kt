@@ -1,9 +1,13 @@
 package com.guvenliadimlar.app.security
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -12,7 +16,8 @@ import javax.crypto.spec.SecretKeySpec
 
 object CryptoHelper {
 
-    private const val ENC_PREFIX = "enc1:"
+    private const val ENC_V1_PREFIX = "enc1:"
+    private const val ENC_V2_PREFIX = "enc2:"
     private const val GCM_IV_LENGTH = 12
     private const val GCM_TAG_BITS = 128
     private const val PBKDF2_ITERATIONS = 10_000
@@ -42,30 +47,58 @@ object CryptoHelper {
         }
     }
 
+    /**
+     * GZIP-compresses plaintext before AES-256-GCM encryption ("enc2:") to stay well under ntfy.sh 4 KB limits.
+     */
     fun encrypt(familyCode: String, plaintext: String): String {
+        val compressed = gzip(plaintext.toByteArray(Charsets.UTF_8))
         val iv = ByteArray(GCM_IV_LENGTH)
         secureRandom.nextBytes(iv)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, deriveAesKey(familyCode), GCMParameterSpec(GCM_TAG_BITS, iv))
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val ciphertext = cipher.doFinal(compressed)
         val combined = ByteArray(iv.size + ciphertext.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
-        return ENC_PREFIX + Base64.getEncoder().encodeToString(combined)
+        return ENC_V2_PREFIX + Base64.getEncoder().encodeToString(combined)
     }
 
+    /**
+     * Backwards-compatible decryptor supporting both "enc2:" (GZIP+AES-GCM) and legacy "enc1:" (AES-GCM).
+     */
     fun decrypt(familyCode: String, encoded: String): String? {
-        if (!encoded.startsWith(ENC_PREFIX)) return null
+        val isV2 = encoded.startsWith(ENC_V2_PREFIX)
+        val isV1 = encoded.startsWith(ENC_V1_PREFIX)
+        if (!isV2 && !isV1) return null
+
+        val prefix = if (isV2) ENC_V2_PREFIX else ENC_V1_PREFIX
         return try {
-            val raw = Base64.getDecoder().decode(encoded.removePrefix(ENC_PREFIX))
+            val raw = Base64.getDecoder().decode(encoded.removePrefix(prefix))
             if (raw.size <= GCM_IV_LENGTH + 16) return null
             val iv = raw.copyOfRange(0, GCM_IV_LENGTH)
             val ciphertext = raw.copyOfRange(GCM_IV_LENGTH, raw.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, deriveAesKey(familyCode), GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+            val plainBytes = cipher.doFinal(ciphertext)
+            if (isV2) {
+                String(gunzip(plainBytes), Charsets.UTF_8)
+            } else {
+                String(plainBytes, Charsets.UTF_8)
+            }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun gzip(input: ByteArray): ByteArray {
+        val bos = ByteArrayOutputStream(input.size)
+        GZIPOutputStream(bos).use { it.write(input) }
+        return bos.toByteArray()
+    }
+
+    private fun gunzip(input: ByteArray): ByteArray {
+        GZIPInputStream(ByteArrayInputStream(input)).use { gis ->
+            return gis.readBytes()
         }
     }
 

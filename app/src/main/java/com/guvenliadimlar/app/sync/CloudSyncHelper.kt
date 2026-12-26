@@ -1,5 +1,6 @@
 package com.guvenliadimlar.app.sync
 
+import com.guvenliadimlar.app.model.ChildAlert
 import com.guvenliadimlar.app.model.ParentCommand
 import com.guvenliadimlar.app.security.CryptoHelper
 import org.json.JSONObject
@@ -16,6 +17,7 @@ object CloudSyncHelper {
     const val CHANNEL_CMD = "cmd"
     const val CHANNEL_SOS = "sos"
     const val CHANNEL_GEOFENCE = "geofence"
+    const val CHANNEL_ALERTS = "alerts"
 
     private const val BASE_URL = "https://ntfy.sh"
 
@@ -40,8 +42,7 @@ object CloudSyncHelper {
                 setRequestProperty("X-Cache", if (cache) "yes" else "no")
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(encrypted) }
-            val code = conn.responseCode
-            code in 200..299
+            conn.responseCode in 200..299
         } catch (_: Exception) {
             false
         } finally {
@@ -68,20 +69,7 @@ object CloudSyncHelper {
             val lines = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readLines() }
             var latestJson: JSONObject? = null
             for (line in lines) {
-                if (line.isBlank()) continue
-                val wrapper = try {
-                    JSONObject(line)
-                } catch (_: Exception) {
-                    continue
-                }
-                if (wrapper.optString("event") != "message") continue
-                val rawMsg = wrapper.optString("message", "")
-                val decrypted = CryptoHelper.decrypt(familyCode, rawMsg) ?: continue
-                val obj = try {
-                    JSONObject(decrypted)
-                } catch (_: Exception) {
-                    continue
-                }
+                val obj = decryptLine(familyCode, line) ?: continue
                 latestJson = obj
             }
             latestJson
@@ -92,9 +80,30 @@ object CloudSyncHelper {
         }
     }
 
+    fun sendCommand(familyCode: String, cmd: ParentCommand): Boolean {
+        return pushEncrypted(familyCode, CHANNEL_CMD, cmd.toJson().toString(), cache = true)
+    }
+
     fun pullRecentCommands(familyCode: String, since: String = "10m"): List<ParentCommand> {
+        return pullAllEncrypted(familyCode, CHANNEL_CMD, since).mapNotNull { ParentCommand.fromJson(it) }
+    }
+
+    fun pushAlert(familyCode: String, alert: ChildAlert): Boolean {
+        val withCode = if (alert.familyCode.isBlank()) alert.copy(familyCode = familyCode) else alert
+        return pushEncrypted(familyCode, CHANNEL_ALERTS, withCode.toJson().toString(), cache = true)
+    }
+
+    fun pullRecentAlerts(familyCode: String, since: String = "2h"): List<ChildAlert> {
+        return pullAllEncrypted(familyCode, CHANNEL_ALERTS, since).mapNotNull { ChildAlert.fromJson(it) }
+    }
+
+    private fun pullAllEncrypted(
+        familyCode: String,
+        channel: String,
+        since: String
+    ): List<JSONObject> {
         if (familyCode.trim().length < 8) return emptyList()
-        val topic = CryptoHelper.deriveTopic(familyCode, CHANNEL_CMD)
+        val topic = CryptoHelper.deriveTopic(familyCode, channel)
         var conn: HttpURLConnection? = null
         return try {
             val url = URL("$BASE_URL/$topic/json?poll=1&since=$since")
@@ -105,12 +114,7 @@ object CloudSyncHelper {
             }
             if (conn.responseCode !in 200..299) return emptyList()
             val lines = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readLines() }
-            buildList {
-                for (line in lines) {
-                    val cmd = parseCommandLine(familyCode, line)
-                    if (cmd != null) add(cmd)
-                }
-            }
+            lines.mapNotNull { decryptLine(familyCode, it) }
         } catch (_: Exception) {
             emptyList()
         } finally {
@@ -118,18 +122,31 @@ object CloudSyncHelper {
         }
     }
 
-    fun sendCommand(familyCode: String, cmd: ParentCommand): Boolean {
-        return pushEncrypted(familyCode, CHANNEL_CMD, cmd.toJson().toString(), cache = true)
-    }
-
-    /**
-     * Blocking NDJSON stream listener for real-time commands on the cmd channel.
-     * Reconnects with exponential backoff (3s -> 10s -> 30s) while isActive() returns true.
-     */
     fun streamCommands(
         familyCode: String,
         isActive: () -> Boolean,
         onCommand: (ParentCommand) -> Unit
+    ) {
+        streamChannel(familyCode, CHANNEL_CMD, isActive) { obj ->
+            ParentCommand.fromJson(obj)?.let(onCommand)
+        }
+    }
+
+    fun streamAlerts(
+        familyCode: String,
+        isActive: () -> Boolean,
+        onAlert: (ChildAlert) -> Unit
+    ) {
+        streamChannel(familyCode, CHANNEL_ALERTS, isActive) { obj ->
+            ChildAlert.fromJson(obj)?.let(onAlert)
+        }
+    }
+
+    private fun streamChannel(
+        familyCode: String,
+        channel: String,
+        isActive: () -> Boolean,
+        onMessage: (JSONObject) -> Unit
     ) {
         val backoffs = longArrayOf(3_000L, 10_000L, 30_000L)
         var attempt = 0
@@ -140,7 +157,7 @@ object CloudSyncHelper {
             }
             var conn: HttpURLConnection? = null
             try {
-                val topic = CryptoHelper.deriveTopic(familyCode, CHANNEL_CMD)
+                val topic = CryptoHelper.deriveTopic(familyCode, channel)
                 val url = URL("$BASE_URL/$topic/json")
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
@@ -152,13 +169,12 @@ object CloudSyncHelper {
                     BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                         while (isActive()) {
                             val line = reader.readLine() ?: break
-                            val cmd = parseCommandLine(familyCode, line)
-                            if (cmd != null) onCommand(cmd)
+                            decryptLine(familyCode, line)?.let(onMessage)
                         }
                     }
                 }
             } catch (_: Exception) {
-                // Network hiccup or timeout — fall through to reconnect backoff
+                // Reconnect with backoff
             } finally {
                 conn?.disconnect()
             }
@@ -169,7 +185,7 @@ object CloudSyncHelper {
         }
     }
 
-    private fun parseCommandLine(familyCode: String, line: String): ParentCommand? {
+    private fun decryptLine(familyCode: String, line: String): JSONObject? {
         if (line.isBlank()) return null
         val wrapper = try {
             JSONObject(line)
@@ -180,7 +196,7 @@ object CloudSyncHelper {
         val rawMsg = wrapper.optString("message", "")
         val decrypted = CryptoHelper.decrypt(familyCode, rawMsg) ?: return null
         return try {
-            ParentCommand.fromJson(JSONObject(decrypted))
+            JSONObject(decrypted)
         } catch (_: Exception) {
             null
         }
@@ -190,7 +206,7 @@ object CloudSyncHelper {
         try {
             Thread.sleep(ms)
         } catch (_: InterruptedException) {
-            // Ignored; loop condition will check isActive()
+            // Ignored
         }
     }
 }

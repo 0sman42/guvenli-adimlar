@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.guvenliadimlar.app.data.PrefsManager
 import com.guvenliadimlar.app.service.DnsFilterVpnService
+import com.guvenliadimlar.app.service.ParentAlertService
 import com.guvenliadimlar.app.service.SafetyForegroundService
 
 class BootAndRestartReceiver : BroadcastReceiver() {
@@ -15,21 +16,32 @@ class BootAndRestartReceiver : BroadcastReceiver() {
         if (action !in ALLOWED_ACTIONS) return
 
         val prefs = PrefsManager(context)
-        if (prefs.role != "child" || prefs.familyCode.length < 8) return
+        when (prefs.role) {
+            "child" -> {
+                if (prefs.familyCode.length < 8) return
+                try {
+                    val svc = Intent(context, SafetyForegroundService::class.java)
+                    ContextCompat.startForegroundService(context, svc)
+                } catch (_: Exception) {}
 
-        try {
-            val svc = Intent(context, SafetyForegroundService::class.java)
-            ContextCompat.startForegroundService(context, svc)
-        } catch (_: Exception) {}
-
-        // If user previously enabled DNS VPN filter and consent is still active, try restarting it
-        if (prefs.dnsFilterDesired && !DnsFilterVpnService.isRunning) {
-            try {
-                if (android.net.VpnService.prepare(context) == null) {
-                    val vpnIntent = Intent(context, DnsFilterVpnService::class.java)
-                    ContextCompat.startForegroundService(context, vpnIntent)
+                if (prefs.dnsFilterDesired && !DnsFilterVpnService.isRunning) {
+                    try {
+                        if (android.net.VpnService.prepare(context) == null) {
+                            val vpnIntent = Intent(context, DnsFilterVpnService::class.java)
+                            ContextCompat.startForegroundService(context, vpnIntent)
+                        }
+                    } catch (_: Exception) {}
                 }
-            } catch (_: Exception) {}
+            }
+            "parent" -> {
+                if (prefs.parentBgAlertsEnabled && prefs.getChildProfiles().isNotEmpty()) {
+                    try {
+                        ContextCompat.startForegroundService(
+                            context, Intent(context, ParentAlertService::class.java)
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 

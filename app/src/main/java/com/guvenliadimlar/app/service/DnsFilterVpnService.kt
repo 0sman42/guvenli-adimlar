@@ -125,21 +125,26 @@ class DnsFilterVpnService : VpnService() {
     ) {
         val domain = DnsPacketParser.extractQueryDomain(pkt.dnsPayload)
         val policy = prefs.getPolicyConfig()
+        val filterEnabled = policy.features.webFilterEnabled
 
         if (!domain.isNullOrBlank()) {
             if (!DnsPacketParser.isNoiseDomain(domain)) {
                 recordDomain(domain, prefs)
             }
-            if (DnsPacketParser.matchesBlockedDomain(domain, policy.blockedDomains)) {
-                val nxPayload = DnsPacketParser.buildNxDomainResponse(pkt.dnsPayload)
-                if (nxPayload.isNotEmpty()) {
-                    writeResponse(output, pkt, nxPayload)
+            if (filterEnabled) {
+                val combinedBlocked = policy.blockedDomains.toSet() +
+                    WebFilterCatalog.domainsForCategories(policy.blockedCategories)
+                if (DnsPacketParser.matchesBlockedDomain(domain, combinedBlocked)) {
+                    val nxPayload = DnsPacketParser.buildNxDomainResponse(pkt.dnsPayload)
+                    if (nxPayload.isNotEmpty()) {
+                        writeResponse(output, pkt, nxPayload)
+                    }
+                    return
                 }
-                return
             }
         }
 
-        val upstreamIp = if (policy.safeSearchDns) UPSTREAM_FAMILY_DNS else UPSTREAM_STANDARD_DNS
+        val upstreamIp = if (filterEnabled && policy.safeSearchDns) UPSTREAM_FAMILY_DNS else UPSTREAM_STANDARD_DNS
         val responsePayload = forwardDns(pkt.dnsPayload, upstreamIp) ?: return
         writeResponse(output, pkt, responsePayload)
     }
@@ -184,7 +189,7 @@ class DnsFilterVpnService : VpnService() {
         val clean = domain.trim().lowercase()
         recentDomains.remove(clean)
         recentDomains.add(0, clean)
-        while (recentDomains.size > 20) {
+        while (recentDomains.size > 15) {
             recentDomains.removeAt(recentDomains.lastIndex)
         }
         prefs.recordRecentDomain(clean)
@@ -232,7 +237,7 @@ class DnsFilterVpnService : VpnService() {
         private const val NOTIFICATION_ID = 2
         private const val VPN_CLIENT_IP = "10.111.111.1"
         private const val VPN_DNS_IP = "10.111.111.2"
-        private const val UPSTREAM_FAMILY_DNS = "1.1.1.3" // Cloudflare for Families (malware + adult block)
+        private const val UPSTREAM_FAMILY_DNS = "1.1.1.3"
         private const val UPSTREAM_STANDARD_DNS = "8.8.8.8"
 
         @Volatile

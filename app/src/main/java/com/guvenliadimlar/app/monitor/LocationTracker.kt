@@ -13,11 +13,19 @@ import android.os.CancellationSignal
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.guvenliadimlar.app.data.PrefsManager
+import com.guvenliadimlar.app.model.LocationPoint
 import com.guvenliadimlar.app.model.SafeZone
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class SafeZoneEval(
+    val insideZones: List<SafeZone>,
+    val outsideZones: List<SafeZone>,
+    val nearestZone: SafeZone?,
+    val nearestDistanceMeters: Int
+)
 
 class LocationTracker(
     private val context: Context,
@@ -180,6 +188,8 @@ class LocationTracker(
 
     companion object {
         private const val EARTH_RADIUS_METERS = 6_371_000.0
+        const val BREADCRUMB_INTERVAL_MS = 15 * 60_000L
+        const val BREADCRUMB_MIN_DISTANCE_METERS = 150.0
 
         fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val dLat = Math.toRadians(lat2 - lat1)
@@ -191,9 +201,6 @@ class LocationTracker(
             return EARTH_RADIUS_METERS * c
         }
 
-        /**
-         * Returns Pair(isOutside, distanceMeters). When zone is disabled or unset, returns Pair(false, -1).
-         */
         fun isOutsideSafeZone(zone: SafeZone, lat: Double, lon: Double): Pair<Boolean, Int> {
             if (!zone.enabled) return Pair(false, -1)
             if ((zone.lat == 0.0 && zone.lon == 0.0) || (lat == 0.0 && lon == 0.0)) {
@@ -201,6 +208,43 @@ class LocationTracker(
             }
             val dist = distanceMeters(zone.lat, zone.lon, lat, lon).toInt()
             return Pair(dist > zone.radiusMeters, dist)
+        }
+
+        fun evaluateSafeZones(zones: List<SafeZone>, lat: Double, lon: Double): SafeZoneEval {
+            val active = zones.filter { it.enabled && (it.lat != 0.0 || it.lon != 0.0) }
+            if (active.isEmpty() || (lat == 0.0 && lon == 0.0)) {
+                return SafeZoneEval(emptyList(), emptyList(), null, -1)
+            }
+            val inside = mutableListOf<SafeZone>()
+            val outside = mutableListOf<SafeZone>()
+            var nearest: SafeZone? = null
+            var nearestDist = Int.MAX_VALUE
+            for (z in active) {
+                val dist = distanceMeters(z.lat, z.lon, lat, lon).toInt()
+                if (dist <= z.radiusMeters) inside.add(z) else outside.add(z)
+                if (dist < nearestDist) {
+                    nearestDist = dist
+                    nearest = z
+                }
+            }
+            return SafeZoneEval(
+                insideZones = inside,
+                outsideZones = outside,
+                nearestZone = nearest,
+                nearestDistanceMeters = if (nearestDist == Int.MAX_VALUE) -1 else nearestDist
+            )
+        }
+
+        fun shouldRecordBreadcrumb(
+            lastPoint: LocationPoint?,
+            lat: Double,
+            lon: Double,
+            nowMs: Long
+        ): Boolean {
+            if (lat == 0.0 && lon == 0.0) return false
+            if (lastPoint == null) return true
+            if (nowMs - lastPoint.timeMs >= BREADCRUMB_INTERVAL_MS) return true
+            return distanceMeters(lastPoint.lat, lastPoint.lon, lat, lon) >= BREADCRUMB_MIN_DISTANCE_METERS
         }
     }
 }

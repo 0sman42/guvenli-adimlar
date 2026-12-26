@@ -8,25 +8,47 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 class CryptoHelperTest {
 
     @Test
-    fun encryptAndDecryptRoundTrip() {
+    fun encryptV2CompressesAndRoundTrips() {
         val code = "849201736482"
-        val secret = """{"lat":41.0082,"lon":28.9784,"name":"Ela"}"""
-        val enc = CryptoHelper.encrypt(code, secret)
-        assertTrue(enc.startsWith("enc1:"))
-        assertFalse(enc.contains("Ela"))
-        val dec = CryptoHelper.decrypt(code, enc)
-        assertEquals(secret, dec)
+        val largeJson = """{"apps":[""" + (1..40).joinToString(",") {
+            """{"pkg":"com.example.app$it","name":"Uygulama $it","sec":${it * 60}}"""
+        } + "]}"
+        val enc = CryptoHelper.encrypt(code, largeJson)
+        assertTrue(enc.startsWith("enc2:"))
+        assertFalse(enc.contains("Uygulama"))
+        assertTrue("Expected GZIP compression to shrink payload", enc.length < largeJson.length)
+        assertEquals(largeJson, CryptoHelper.decrypt(code, enc))
+    }
+
+    @Test
+    fun decryptSupportsLegacyEnc1Format() {
+        val code = "849201736482"
+        val plaintext = """{"legacy":true,"name":"Ela"}"""
+        val spec = PBEKeySpec(code.toCharArray(), "guvenli_adimlar_v4_key_salt".toByteArray(), 10_000, 256)
+        val key = SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
+        val iv = ByteArray(12) { it.toByte() }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val enc = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val encodedV1 = "enc1:" + Base64.getEncoder().encodeToString(iv + enc)
+
+        assertEquals(plaintext, CryptoHelper.decrypt(code, encodedV1))
     }
 
     @Test
     fun wrongFamilyCodeFailsDecryption() {
         val enc = CryptoHelper.encrypt("111122223333", """{"ok":true}""")
-        val dec = CryptoHelper.decrypt("999988887777", enc)
-        assertNull(dec)
+        assertNull(CryptoHelper.decrypt("999988887777", enc))
     }
 
     @Test
@@ -41,7 +63,7 @@ class CryptoHelperTest {
         val code = "849201736482"
         val t1 = CryptoHelper.deriveTopic(code, "status")
         val t2 = CryptoHelper.deriveTopic(code, "status")
-        val t3 = CryptoHelper.deriveTopic(code, "policy")
+        val t3 = CryptoHelper.deriveTopic(code, "alerts")
         assertEquals(t1, t2)
         assertNotEquals(t1, t3)
         assertTrue(t1.startsWith("ga4_"))

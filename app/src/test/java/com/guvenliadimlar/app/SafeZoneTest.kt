@@ -1,5 +1,6 @@
 package com.guvenliadimlar.app
 
+import com.guvenliadimlar.app.model.LocationPoint
 import com.guvenliadimlar.app.model.SafeZone
 import com.guvenliadimlar.app.monitor.LocationTracker
 import org.junit.Assert.assertEquals
@@ -11,30 +12,39 @@ class SafeZoneTest {
 
     @Test
     fun haversineDistanceIsAccurate() {
-        // Sultanahmet to Taksim ~3.5 km
         val dist = LocationTracker.distanceMeters(41.0054, 28.9768, 41.0369, 28.9850)
         assertTrue("Expected ~3500m, got $dist", dist in 3200.0..3900.0)
         assertEquals(0.0, LocationTracker.distanceMeters(41.0, 29.0, 41.0, 29.0), 0.1)
     }
 
     @Test
-    fun safeZoneInsideOutsideDetection() {
-        val zone = SafeZone(enabled = true, name = "Ev", lat = 41.0082, lon = 28.9784, radiusMeters = 300)
+    fun multiZoneEvaluationIdentifiesInsideAndNearest() {
+        val ev = SafeZone(id = "home", enabled = true, name = "Ev", lat = 41.0082, lon = 28.9784, radiusMeters = 250)
+        val okul = SafeZone(id = "school", enabled = true, name = "Okul", lat = 41.0200, lon = 28.9800, radiusMeters = 300)
+        val off = SafeZone(id = "off", enabled = false, name = "Kurs", lat = 41.0082, lon = 28.9784, radiusMeters = 250)
 
-        // ~100m away -> inside
-        val (outside1, dist1) = LocationTracker.isOutsideSafeZone(zone, 41.0090, 28.9784)
-        assertFalse(outside1)
-        assertTrue(dist1 in 50..150)
+        val resInside = LocationTracker.evaluateSafeZones(listOf(ev, okul, off), 41.0085, 28.9784)
+        assertEquals(listOf("Ev"), resInside.insideZones.map { it.name })
+        assertEquals(listOf("Okul"), resInside.outsideZones.map { it.name })
+        assertEquals("Ev", resInside.nearestZone?.name)
 
-        // ~1km away -> outside
-        val (outside2, dist2) = LocationTracker.isOutsideSafeZone(zone, 41.0182, 28.9784)
-        assertTrue(outside2)
-        assertTrue(dist2 > 900)
+        val resOutside = LocationTracker.evaluateSafeZones(listOf(ev, okul), 41.0150, 28.9790)
+        assertTrue(resOutside.insideZones.isEmpty())
+        assertEquals(2, resOutside.outsideZones.size)
+        assertEquals("Okul", resOutside.nearestZone?.name)
+    }
 
-        // Disabled zone -> never breached
-        val disabled = zone.copy(enabled = false)
-        val (outside3, dist3) = LocationTracker.isOutsideSafeZone(disabled, 41.0182, 28.9784)
-        assertFalse(outside3)
-        assertEquals(-1, dist3)
+    @Test
+    fun breadcrumbThrottleRespectsTimeAndDistance() {
+        val t0 = 1_000_000L
+        val last = LocationPoint(41.0082, 28.9784, t0)
+
+        assertTrue(LocationTracker.shouldRecordBreadcrumb(null, 41.0082, 28.9784, t0))
+        // Too close & too soon
+        assertFalse(LocationTracker.shouldRecordBreadcrumb(last, 41.0083, 28.9784, t0 + 60_000L))
+        // Far enough (~1.1 km)
+        assertTrue(LocationTracker.shouldRecordBreadcrumb(last, 41.0182, 28.9784, t0 + 60_000L))
+        // Long enough (16 mins)
+        assertTrue(LocationTracker.shouldRecordBreadcrumb(last, 41.0082, 28.9784, t0 + 16 * 60_000L))
     }
 }
